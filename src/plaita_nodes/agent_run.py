@@ -5,7 +5,7 @@
 - 执行层走 agentproc Python SDK 的 in-process executor 机制；
 - ``recursive-direct`` 是本包注册的直调执行器，语义照搬 flowcast 的
   ``runRecursiveDirect``：``recursive --workspace . --output-format json
-  [--model M] [--max-steps N] run "<prompt>"``，stdout 末尾为单个 JSON
+  [--model M] [--max-steps N] [--allow-tools A,B] run "<prompt>"``，stdout 末尾为单个 JSON
   对象，取 ``.result`` 为回复、``.is_error`` 为失败。
 - 输出：``{"text", "cli", "model", "session_id", "usage", "dry_run"}``，
   下游用 ``$NODE.<id>.text`` 引用。``model`` 供观测侧（plaita.obs 的
@@ -313,6 +313,12 @@ def _make_recursive_handlers():
             args += ["--model", env["RECURSIVE_MODEL"]]
         if env.get("RECURSIVE_MAX_STEPS"):
             args += ["--max-steps", str(env["RECURSIVE_MAX_STEPS"])]
+        if env.get("RECURSIVE_ALLOW_TOOLS"):
+            # 工具白名单（agent 档案 env，逗号分隔）：不在名单里的工具在 run 之前
+            # 从 recursive 的注册表移除。管线用它关掉后台子智能体
+            # （run_background / check_background）——子智能体的模型请求没有
+            # 超时，主 agent 会一直等到执行总预算把整轮掐掉（issue-keeper#36）。
+            args += ["--allow-tools", str(env["RECURSIVE_ALLOW_TOOLS"])]
         if session_id:
             # 会话续跑（L2）：resume 是独立子命令（--resume 旗标不能与子命令
             # 同用），message 走 -p/--message。子进程无 TTY = resume 的
