@@ -105,6 +105,19 @@ class TestAgentRunNode:
         assert "--permission-mode" in argv
         assert argv[argv.index("--permission-mode") + 1] == "auto"
 
+    def test_recursive_build_args_passes_allow_tools_from_env(self):
+        """RECURSIVE_ALLOW_TOOLS（agent 档案 env，逗号分隔）→ `--allow-tools`：
+        不在名单里的工具在 run 之前从注册表移除。未设置时 argv 不变。"""
+        from plaita_nodes.agent_run import _make_recursive_handlers
+
+        build = _make_recursive_handlers()["build_args"]
+        argv = build("hi", "", {"RECURSIVE_ALLOW_TOOLS": "Bash,Read,Write"})
+        assert argv[argv.index("--allow-tools") + 1] == "Bash,Read,Write"
+        # 续跑路径（resume 子命令）同样受限：旗标在子命令之前
+        argv = build("hi", "sid-1", {"RECURSIVE_ALLOW_TOOLS": "Read"})
+        assert argv.index("--allow-tools") < argv.index("resume")
+        assert "--allow-tools" not in build("hi", "", {"RECURSIVE_ALLOW_TOOLS": ""})
+
     def test_parse_stream_details_pairs_tools_and_turns(self):
         lines = [
             '{"type":"system","subtype":"init"}',
