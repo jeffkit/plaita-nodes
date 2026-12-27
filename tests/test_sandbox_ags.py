@@ -644,3 +644,78 @@ class TestReaperIncludesAgs:
             "ags 未被 `drivers` 成员判断守卫 —— 会无条件枚举（等于默认纳入）"
         )
         assert 'if "docker" in drivers' in src
+
+
+
+# ── AGS 节点：档案的 argv 旋钮要进沙箱侧 extra_env ──────────────────────
+
+class TestSandboxAgentArgvKnobs:
+    """RECURSIVE_ALLOW_TOOLS 与宿主直跑同构（#23）：AGS 节点把档案 env 里的 argv
+    旋钮转进沙箱侧 extra_env（build_args 靠它们组命令行）。少了它，档案里剔除的
+    后台子智能体工具一进沙箱就回来了。"""
+
+    class _Client:  # 续期调用面：节点会 set_timeout 一次
+        def set_timeout(self, _id, _secs):
+            return None
+
+    class _Driver:
+        client = None  # 在 setUp 里赋值：类体里引用后面定义的类会 NameError
+
+        def ensure(self, spec, execution_id, ws_key):
+            return sb.WorkspaceHandle(ws_key=ws_key, driver="ags", id="i1", path="/ws",
+                                      data={}, execution_id=execution_id)
+
+        def sync_in(self, handle, repo):  # pragma: no cover - repo=None 时不调用
+            raise AssertionError("repo=None 时不应 sync_in")
+
+    def test_knobs_reach_extra_env(self, tmp_path, monkeypatch):
+        import json as _json
+        from plaita_nodes import sandbox_agent as sa
+        from plaita_nodes.sandbox_agent import SandboxAgentNode
+
+        (tmp_path / ".plaita").mkdir()
+        (tmp_path / ".plaita" / "sandboxes.json").write_text(_json.dumps({
+            "sandboxes": {"ags": {"driver": "ags", "template": "t", "resources": {}}}
+        }), encoding="utf-8")
+        monkeypatch.setattr(sb.Path, "home", lambda: tmp_path)
+        self._Driver.client = self._Client()
+        monkeypatch.setattr(sb, "get_driver", lambda name: self._Driver())
+        monkeypatch.setattr(sb, "register_sandbox_executor", lambda base: base + "-sandbox")
+        # register_recursive_direct 保持真的：recursive 执行器要真的注册进 agentproc
+        monkeypatch.setattr(sa, "resolve_agent", lambda name, repo=None: {
+            "executor": "recursive", "model": "m",
+            "env": {"RECURSIVE_ALLOW_TOOLS": "Bash,Read", "RECURSIVE_MAX_STEPS": "50",
+                    "RECURSIVE_API_KEY": "must-not-leak"},
+        })
+
+        captured = {}
+
+        from agentproc.runner import RunResult
+
+        def fake_run(spec, options, **_kw):
+            captured["extra_env"] = dict(options.extra_env)
+            return RunResult(reply="done", exit_code=0)
+
+        # 节点内是 `from agentproc.runner import run as agentproc_run`（调用时才绑定）：
+        # 把运行器模块的 run 换掉，节点拿到的就是替身。
+        import agentproc.runner as runner
+        monkeypatch.setattr(runner, "run", fake_run)
+
+        class _Exec:
+            execution_id = "e-knob"
+            cancel_event = None
+
+            def evaluate(self, v):
+                return v
+
+            def get_global_variable(self, k, d=None):
+                return d
+
+        node = SandboxAgentNode(id="n", prompt="go", sandbox="ags", ws_key="main")
+        node._execute_ags(_Exec(), "glm", "go", "", "")
+
+        env = captured["extra_env"]
+        assert env["RECURSIVE_ALLOW_TOOLS"] == "Bash,Read"
+        assert env["RECURSIVE_MAX_STEPS"] == "50"
+        # 密钥类 env 不经这条路（只走 envfile）
+        assert "RECURSIVE_API_KEY" not in env

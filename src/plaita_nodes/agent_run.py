@@ -890,8 +890,10 @@ class AgentRunNode(Node):
             extra_env = sb.sandbox_extra_env(handle, spec, wall_secs, envfile,
                                              execution_id)
             extra_env["RECURSIVE_WORKSPACE"] = handle.path  # 容器内路径（非宿主路径）
-            # argv 旋钮（非密钥）：build_args 组装 argv 需要它们；密钥不走 extra_env
-            for knob in ("RECURSIVE_MODEL", "RECURSIVE_MAX_STEPS"):
+            # argv 旋钮（非密钥）：build_args 组装 argv 需要它们；密钥不走 extra_env。
+            # RECURSIVE_ALLOW_TOOLS 与宿主直跑路径同构（#23）：沙箱里的 agent 同样要
+            # 受工具白名单约束——否则档案里剔除的后台子智能体工具一进沙箱就回来了。
+            for knob in ("RECURSIVE_MODEL", "RECURSIVE_MAX_STEPS", "RECURSIVE_ALLOW_TOOLS"):
                 if profile["env"].get(knob):
                     extra_env[knob] = profile["env"][knob]
             want_details = bool(execution.evaluate(self.details)) if self.details is not None else False
