@@ -21,6 +21,7 @@ driver 自身的数据面只经 git（``driver.git`` 白名单方法），无通
 from __future__ import annotations
 
 import base64
+import inspect
 import hashlib
 import json
 import os
@@ -500,6 +501,24 @@ def load_entrypoint_drivers(group: str = "plaita_nodes.sandbox_drivers",
 
 # ── executor 包装：runner 仍是唯一执行者（设计 §1.6/§3）────────────────
 
+def _max_positional(fn) -> int:
+    """``fn`` 能接受的位置参数个数上限（含默认参数；``*args`` 视为不限）。"""
+    params = list(inspect.signature(fn).parameters.values())
+    if any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in params):
+        return 10 ** 6
+    return sum(p.kind in (inspect.Parameter.POSITIONAL_ONLY,
+                          inspect.Parameter.POSITIONAL_OR_KEYWORD) for p in params)
+
+
+def _takes_one_arg(fn) -> bool:
+    """``fn`` 是否必须且只需一个位置参数（handler 工厂「按 env 组装」的形态）。"""
+    params = list(inspect.signature(fn).parameters.values())
+    required = [p for p in params if p.default is inspect.Parameter.empty
+                and p.kind in (inspect.Parameter.POSITIONAL_ONLY,
+                               inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+    return len(required) == 1 and _max_positional(fn) == 1
+
+
 def register_sandbox_executor(base_name: str) -> str:
     """复制一个 agentproc executor 为 ``<base>-sandbox``：其 build_args 在
     ``PLAITA_SANDBOX=1`` 时把 argv 交给 driver 包裹层（wrap_argv_from_env），
@@ -515,16 +534,39 @@ def register_sandbox_executor(base_name: str) -> str:
 
     def make_handlers():
         make = base.get("make_handlers")
-        handlers = make() if callable(make) else base
-        base_build = handlers.get("build_args")
+        # agentproc 的 handler 工厂按参数个数分两种：无参（本仓 recursive-direct、
+        # 测试桩）与带一个 env 参数（claude-code 等按环境组装）。按签名判断调用
+        # 形态——不要用「先调、TypeError 再换」的写法，那会把工厂内部真正的
+        # TypeError 也吞成另一种调用。
+        if callable(make):
+            handlers = make(os.environ) if _takes_one_arg(make) else make()
+        else:
+            handlers = base
+        if not isinstance(handlers, dict) or "build_args" not in handlers:
+            raise SandboxConfigError(
+                f"executor '{base_name}' 的 handler 工厂没有返回含 build_args 的表")
+        base_build = handlers["build_args"]
         if not callable(base_build):
             raise SandboxConfigError(f"executor '{base_name}' 没有 build_args")
 
-        def build_args(message, session_id, env):
-            argv = base_build(message, session_id, env)
-            if env.get(SANDBOX_ENV_FLAG) == "1":
-                argv = wrap_agent_argv_from_env(env, list(argv))
-            return argv
+        # ``_ctx`` 是 agentproc 的可选第 4 参（``{"permission": ...}``，随
+        # efc95e7「fail-closed permission posture」引入）；agentproc 恒以位置参数
+        # 调用，签名落后会让整个执行器不可用——recursive-direct 在 298b89c 修过
+        # 同一问题，这里是包装层的同一处。基 build_args 是否收第 4 参同样按签名
+        # 判断，不靠捕获 TypeError。
+        base_takes_ctx = _max_positional(base_build) >= 4
+        if base_takes_ctx:
+            def build_args(message, session_id, env, _ctx=None):
+                argv = base_build(message, session_id, env, _ctx)
+                if env.get(SANDBOX_ENV_FLAG) == "1":
+                    argv = wrap_agent_argv_from_env(env, list(argv))
+                return argv
+        else:
+            def build_args(message, session_id, env, _ctx=None):
+                argv = base_build(message, session_id, env)
+                if env.get(SANDBOX_ENV_FLAG) == "1":
+                    argv = wrap_agent_argv_from_env(env, list(argv))
+                return argv
 
         return {**handlers, "build_args": build_args}
 

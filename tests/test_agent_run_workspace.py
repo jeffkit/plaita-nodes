@@ -187,6 +187,30 @@ class TestHappyPath:
                                              "after", 60) is True
         default_lease_store().release(handle_id(FakeExecution.execution_id, "main"), "after")
 
+    def test_argv_knobs_reach_the_sandbox_env(self, sandbox_home, sandbox_registry,
+                                              patched_wrap, agent_config_repo,
+                                              register_test_echo_executor,
+                                              monkeypatch):
+        """档案 env 里的 argv 旋钮要进沙箱侧 extra_env：build_args 靠它们组命令行。
+        RECURSIVE_ALLOW_TOOLS 与宿主直跑同构（#23）——沙箱里的 agent 同样受工具
+        白名单约束，否则档案里剔除的后台子智能体工具一进沙箱就回来了。"""
+        # conftest 的 provider 用 ${TEST_API_KEY} 占位；这里走真实档案解析，得给它值
+        monkeypatch.setenv("TEST_API_KEY", "test-key-not-a-secret")
+        cfg = json.loads((agent_config_repo / ".flowcast" / "agents.json").read_text(encoding="utf-8"))
+        cfg["agents"]["glm-52"]["env"].update({
+            "RECURSIVE_ALLOW_TOOLS": "Bash,Read",
+            "RECURSIVE_MAX_STEPS": "50",
+        })
+        (agent_config_repo / ".flowcast" / "agents.json").write_text(json.dumps(cfg), encoding="utf-8")
+        node = AgentRunNode(id="t", agent="glm-52", prompt="hi", workspace="main")
+        node.execute(_run_exec())
+
+        env = patched_wrap["env"]
+        assert env["RECURSIVE_ALLOW_TOOLS"] == "Bash,Read"
+        assert env["RECURSIVE_MAX_STEPS"] == "50"
+        # 密钥类 env 不经这条路（只走 envfile）
+        assert "RECURSIVE_API_KEY" not in env
+
     def test_secret_via_credential_ref(self, sandbox_home, sandbox_registry,
                                        patched_wrap, monkeypatch, agent_config_repo,
                                        register_test_echo_executor):
